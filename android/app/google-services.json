@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "444222564596",
+    "project_id": "reporta-mi-colonia",
+    "storage_bucket": "reporta-mi-colonia.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:444222564596:android:1914439c043e7e13f396a1",
+        "android_client_info": {
+          "package_name": "mx.reportamicolonia"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "444222564596-5egh9mnvgjuse2ebddct2f983jvfrevf.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCS22auA5PB5xaLWSY4UVBZMLIJ9pK63MU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "444222564596-5egh9mnvgjuse2ebddct2f983jvfrevf.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

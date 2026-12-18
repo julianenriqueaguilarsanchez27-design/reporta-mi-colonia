@@ -1,10 +1,8 @@
-
-import 'dart:typed_data';
-
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geoflutterfire_plus/geoflutterfire_plus.dart';
+import 'package:intl/intl.dart';
 import 'package:reportamicolonia/core/folio.dart';
 import 'package:reportamicolonia/data/auth_repository.dart';
 import 'package:reportamicolonia/data/fotos_repository.dart';
@@ -14,7 +12,6 @@ import 'package:reportamicolonia/domain/estado_reporte.dart';
 import 'package:reportamicolonia/domain/reporte.dart';
 
 class NuevoReporte {
-  ///agrupamos lo que el ciudadano captura en su pantalla
   const NuevoReporte({
     required this.categoria,
     required this.latitud,
@@ -38,19 +35,33 @@ class ReportesRepository {
   final FirebaseFirestore _db;
   final FotosRepository _fotos;
 
+  static const limiteDiario = 10;
+
   CollectionReference<Map<String, dynamic>> get _reportes => _db.collection('reportes');
 
-  String crear(NuevoReporte nuevo, String autorUid) {
-    ///creamos una referencoa con un id nuevo
+  static String _hoy() => DateFormat('yyyy-MM-dd').format(DateTime.now());
+
+  DocumentReference<Map<String, dynamic>> _limite(String uid) => _db.collection('limites').doc(uid);
+
+  Future<int?> reportesDeHoy(String uid) async {
+    try {
+      final doc = await _limite(uid).get().timeout(const Duration(seconds: 3));
+      final datos = doc.data();
+      if (datos == null || datos['fecha'] != _hoy()) return 0;
+      return (datos['cantidad'] as num?)?.toInt() ?? 0;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String crear(NuevoReporte nuevo, String autorUid, {int? reportesHoy}) {
     final ref = _reportes.doc();
     final ahora = DateTime.now();
     final folio = generarFolio(ref.id, ahora);
     final fotoId = _fotos.nuevoId();
-    ///generamos el bloque de posicion con las coordenadas
     final punto = GeoFirePoint(GeoPoint(nuevo.latitud, nuevo.longitud));
     final lote = _db.batch();
 
-///metemos la foto y reporte en un solo lote
     _fotos.agregarAlLote(lote, id: fotoId, jpg: nuevo.fotoJpg, autorUid: autorUid);
     lote.set(ref, {
       'folio': folio,
@@ -61,36 +72,41 @@ class ReportesRepository {
       'fotoId': fotoId,
       'autorUid': autorUid,
       'estado': EstadoReporte.recibido.name,
-      'publico': false,///para esperar la moderacion ¿
+      'publico': false,
       'departamento': null,
-      'afectados': 1, /// 1 es el propio autor que hace el reporte
+      'afectados': 1,
       'creadoEn': Timestamp.fromDate(ahora),
       'actualizadoEn': Timestamp.fromDate(ahora),
       'historial': [EventoHistorial(estado: EstadoReporte.recibido, fecha: ahora).toMap()],
     });
-    ///modo sin conexion, con internet se envia en 1 segundo, sin internet firestore lo guarda en el telefono y lo enviamos al recuperar la conexion
+
+    if (reportesHoy == null) {
+      lote.set(
+        _limite(autorUid),
+        {'fecha': _hoy(), 'cantidad': FieldValue.increment(1)},
+        SetOptions(merge: true),
+      );
+    } else {
+      lote.set(_limite(autorUid), {'fecha': _hoy(), 'cantidad': reportesHoy + 1});
+    }
+
     lote.commit().catchError((Object e) {
       debugPrint('No se pudo enviar el reporte $folio: $e');
     });
     return folio;
   }
 
-///reportes del usuario en tiempo real
   Stream<List<Reporte>> misReportes(String uid) => _reportes
       .where('autorUid', isEqualTo: uid)
-      ///avisa cuando un reporte pendiente llefa al servidor
       .snapshots(includeMetadataChanges: true)
       .map((s) => s.docs.map(Reporte.fromDoc).toList()
-      ///para no crear un indice compuesto en firestore
         ..sort((a, b) => b.creadoEn.compareTo(a.creadoEn)));
 
-///un solo reporte en timepo real, si moderador cambia estado, ciud lo ve al instante
   Stream<Reporte?> porId(String id) => _reportes
       .doc(id)
       .snapshots(includeMetadataChanges: true)
       .map((d) => d.exists ? Reporte.fromDoc(d) : null);
 
-///reportes publicos a menos de 1km
   Stream<List<Reporte>> cercanos({
     required double latitud,
     required double longitud,
@@ -111,29 +127,31 @@ class ReportesRepository {
             .where((r) => r.creadoEn.isAfter(limite))
             .toList());
   }
-///revisamos si el usuario ya voto para no duplicados
+
   Future<bool> yaApoyo(String reporteId, String uid) async {
     final doc = await _reportes.doc(reporteId).collection('apoyos').doc(uid).get();
     return doc.exists;
   }
-///en un mismo lote, registramos el usuario en la subcoleccion y suma 1 a afectados
-  void apoyar(String reporteId, String uid) {
+
+  Future<bool> apoyar(String reporteId, String uid) async {
+    try {
+      if (await yaApoyo(reporteId, uid)) return false;
+    } catch (_) {}
     final lote = _db.batch();
     lote.set(_reportes.doc(reporteId).collection('apoyos').doc(uid), {'fecha': Timestamp.now()});
-                                        /// suma en el servidor, asi no se pierden votos al mismo tiempo
     lote.update(_reportes.doc(reporteId), {'afectados': FieldValue.increment(1)});
     lote.commit().catchError((Object e) {
       debugPrint('No se pudo registrar el apoyo: $e');
     });
+    return true;
   }
-///los 300 reportes mas recientes para la lista del panel
+
   Stream<List<Reporte>> todos() => _reportes
       .orderBy('creadoEn', descending: true)
       .limit(300)
       .snapshots()
       .map((s) => s.docs.map(Reporte.fromDoc).toList());
 
-///arma los que el estado necesita, estado nuevo, si es publico, la fecha, evento nuevo en el hist
   Map<String, dynamic> _cambio(EstadoReporte estado, {String? nota}) {
     final ahora = DateTime.now();
     return {
@@ -176,14 +194,25 @@ final reportesRepositoryProvider = Provider<ReportesRepository>(
   (ref) => ReportesRepository(FirebaseFirestore.instance, ref.watch(fotosRepositoryProvider)),
 );
 
-///los reportes del usuario con sesion, si no hay entregamos lista vacia 
 final misReportesProvider = StreamProvider<List<Reporte>>((ref) {
   final usuario = ref.watch(sesionProvider).value;
   if (usuario == null) return Stream.value(const []);
   return ref.watch(reportesRepositoryProvider).misReportes(usuario.uid);
 });
 
-///un reporte por id, para el detalle
 final reporteProvider = StreamProvider.family<Reporte?, String>(
   (ref, id) => ref.watch(reportesRepositoryProvider).porId(id),
+);
+
+final yaApoyoProvider = FutureProvider.autoDispose.family<bool, String>((ref, reporteId) async {
+  final usuario = ref.watch(sesionProvider).value;
+  if (usuario == null) return false;
+  return ref.watch(reportesRepositoryProvider).yaApoyo(reporteId, usuario.uid);
+});
+
+final cercanosProvider = StreamProvider.autoDispose
+    .family<List<Reporte>, ({double latitud, double longitud})>(
+  (ref, centro) => ref
+      .watch(reportesRepositoryProvider)
+      .cercanos(latitud: centro.latitud, longitud: centro.longitud),
 );
